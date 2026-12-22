@@ -1,6 +1,6 @@
 from fastmcp import FastMCP
 import os
-import sqlite3
+import aiosqlite
 
 import shutil
 import tempfile
@@ -39,9 +39,16 @@ DB_PATH = _resolve_db_path()
 
 mcp = FastMCP("ExpenseTracker")
 
-def init_db():
-    with sqlite3.connect(DB_PATH) as c:
-        c.execute("""
+_db_ready = False
+
+
+async def init_db():
+    """Create the table once, on first use."""
+    global _db_ready
+    if _db_ready:
+        return
+    async with aiosqlite.connect(DB_PATH) as c:
+        await c.execute("""
             CREATE TABLE IF NOT EXISTS expenses(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 date TEXT NOT NULL,
@@ -51,24 +58,29 @@ def init_db():
                 note TEXT DEFAULT ''
             )
         """)
+        await c.commit()
+    _db_ready = True
 
-init_db()
 
 @mcp.tool()
-def add_expense(date, amount, category, subcategory="", note=""):
+async def add_expense(date, amount, category, subcategory="", note=""):
     '''Add a new expense entry to the database.'''
-    with sqlite3.connect(DB_PATH) as c:
-        cur = c.execute(
+    await init_db()
+    async with aiosqlite.connect(DB_PATH) as c:
+        cur = await c.execute(
             "INSERT INTO expenses(date, amount, category, subcategory, note) VALUES (?,?,?,?,?)",
             (date, amount, category, subcategory, note)
         )
+        await c.commit()
         return {"status": "ok", "id": cur.lastrowid}
-    
+
+
 @mcp.tool()
-def list_expenses(start_date, end_date):
+async def list_expenses(start_date, end_date):
     '''List expense entries within an inclusive date range.'''
-    with sqlite3.connect(DB_PATH) as c:
-        cur = c.execute(
+    await init_db()
+    async with aiosqlite.connect(DB_PATH) as c:
+        cur = await c.execute(
             """
             SELECT id, date, amount, category, subcategory, note
             FROM expenses
@@ -78,12 +90,14 @@ def list_expenses(start_date, end_date):
             (start_date, end_date)
         )
         cols = [d[0] for d in cur.description]
-        return [dict(zip(cols, r)) for r in cur.fetchall()]
+        return [dict(zip(cols, r)) for r in await cur.fetchall()]
+
 
 @mcp.tool()
-def summarize(start_date, end_date, category=None):
+async def summarize(start_date, end_date, category=None):
     '''Summarize expenses by category within an inclusive date range.'''
-    with sqlite3.connect(DB_PATH) as c:
+    await init_db()
+    async with aiosqlite.connect(DB_PATH) as c:
         query = (
             """
             SELECT category, SUM(amount) AS total_amount
@@ -99,9 +113,10 @@ def summarize(start_date, end_date, category=None):
 
         query += " GROUP BY category ORDER BY category ASC"
 
-        cur = c.execute(query, params)
+        cur = await c.execute(query, params)
         cols = [d[0] for d in cur.description]
-        return [dict(zip(cols, r)) for r in cur.fetchall()]
+        return [dict(zip(cols, r)) for r in await cur.fetchall()]
+
 
 @mcp.resource("expense://categories", mime_type="application/json")
 def categories():
