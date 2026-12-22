@@ -2,8 +2,40 @@ from fastmcp import FastMCP
 import os
 import sqlite3
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "expenses.db")
-CATEGORIES_PATH = os.path.join(os.path.dirname(__file__), "categories.json")
+import shutil
+import tempfile
+
+BASE_DIR = os.path.dirname(__file__)
+CATEGORIES_PATH = os.path.join(BASE_DIR, "categories.json")
+
+
+def _resolve_db_path():
+    """Pick a writable location for the SQLite DB.
+
+    Deployed environments often mount the code directory read-only, which
+    makes SQLite fail with "attempt to write a readonly database". Order:
+      1. EXPENSES_DB_PATH env var (point this at a persistent volume)
+      2. Bundled location, if writable (local dev)
+      3. System temp dir (writable, but ephemeral across restarts)
+    """
+    bundled = os.path.join(BASE_DIR, "expenses.db")
+    override = os.environ.get("EXPENSES_DB_PATH")
+    if override:
+        os.makedirs(os.path.dirname(os.path.abspath(override)), exist_ok=True)
+        return override
+
+    if os.access(BASE_DIR, os.W_OK) and (
+        not os.path.exists(bundled) or os.access(bundled, os.W_OK)
+    ):
+        return bundled
+
+    fallback = os.path.join(tempfile.gettempdir(), "expenses.db")
+    if not os.path.exists(fallback) and os.path.exists(bundled):
+        shutil.copyfile(bundled, fallback)  # seed with existing data
+    return fallback
+
+
+DB_PATH = _resolve_db_path()
 
 mcp = FastMCP("ExpenseTracker")
 
